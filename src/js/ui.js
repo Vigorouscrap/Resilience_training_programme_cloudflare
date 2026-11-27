@@ -11,6 +11,10 @@ const longAudioWakeLockPathHints = [
     'audio/module42&47/火车站台冥想.mp3'
 ];
 const longAudioWakeLockMinDurationSeconds = 45;
+const managedAudioEndCheckIntervalMs = 500;
+const managedAudioEndMinToleranceSeconds = 0.1;
+const managedAudioEndMaxToleranceSeconds = 0.5;
+const managedAudioEndStallGraceMs = 1000;
 
 function recordResearchEvent(event) {
     try {
@@ -44,6 +48,20 @@ function isLongManagedAudio(audioSrc, audioElement) {
 
     const durationSeconds = Number(audioElement?.duration);
     return Number.isFinite(durationSeconds) && durationSeconds >= longAudioWakeLockMinDurationSeconds;
+}
+
+function isManagedAudioAtEnd(audioElement) {
+    const duration = Number(audioElement?.duration);
+    const currentTime = Number(audioElement?.currentTime);
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(currentTime) || currentTime <= 0) {
+        return false;
+    }
+
+    const tolerance = Math.min(
+        managedAudioEndMaxToleranceSeconds,
+        Math.max(managedAudioEndMinToleranceSeconds, duration * 0.01)
+    );
+    return currentTime >= duration - tolerance;
 }
 
 async function requestScreenWakeLock() {
@@ -624,8 +642,41 @@ export function playManagedAudio(root = document, audioSrc, options = {}) {
         let playbackPending = false;
         let resumeRequired = false;
         let playAttempt = 0;
+        let endMonitor = null;
+        let nearEndObservedAt = null;
+        let lastNearEndMediaTime = null;
         const isCurrentAudio = () => !finished && audioElement.isConnected
             && (!sessionId || isChatSessionActive(root, sessionId));
+        const stopEndMonitor = () => {
+            if (endMonitor === null) return;
+            clearInterval(endMonitor);
+            endMonitor = null;
+        };
+        const maybeFinalizeAtMediaEnd = () => {
+            if (!isCurrentAudio() || !playbackRequested || !isManagedAudioAtEnd(audioElement)) {
+                nearEndObservedAt = null;
+                lastNearEndMediaTime = null;
+                return false;
+            }
+
+            const currentTime = Number(audioElement.currentTime);
+            if (audioElement.paused) {
+                finalize();
+                return true;
+            }
+            if (lastNearEndMediaTime === null || Math.abs(currentTime - lastNearEndMediaTime) > 0.02) {
+                lastNearEndMediaTime = currentTime;
+                nearEndObservedAt = Date.now();
+                return false;
+            }
+            if (nearEndObservedAt === null || Date.now() - nearEndObservedAt < managedAudioEndStallGraceMs) return false;
+            finalize();
+            return true;
+        };
+        const startEndMonitor = () => {
+            if (endMonitor !== null) return;
+            endMonitor = setInterval(maybeFinalizeAtMediaEnd, managedAudioEndCheckIntervalMs);
+        };
 
         const cleanup = () => {
             if (audioElement?.parentNode) {
@@ -736,6 +787,7 @@ export function playManagedAudio(root = document, audioSrc, options = {}) {
             if (finished) return;
             finished = true;
             playAttempt += 1;
+            stopEndMonitor();
             document.removeEventListener('visibilitychange', visibilityHandler);
             managedMediaStops.delete(audioElement);
             audioElement.pause();
@@ -753,6 +805,8 @@ export function playManagedAudio(root = document, audioSrc, options = {}) {
         managedMediaStops.set(audioElement, () => finalize(false));
         audioElement.addEventListener('ended', () => finalize(), { once: true });
         audioElement.addEventListener('error', () => finalize(), { once: true });
+        audioElement.addEventListener('timeupdate', maybeFinalizeAtMediaEnd);
+        audioElement.addEventListener('durationchange', maybeFinalizeAtMediaEnd);
         audioElement.addEventListener('play', () => {
             if (!isCurrentAudio()) return;
             if (document.visibilityState !== 'visible') {
@@ -762,11 +816,13 @@ export function playManagedAudio(root = document, audioSrc, options = {}) {
             resumeRequired = false;
             resumeButton.remove();
             if (!skipControlHost.childElementCount) skipControlHost.remove();
+            startEndMonitor();
             ensureWakeLock();
         });
         audioElement.addEventListener('pause', () => {
             if (!audioElement.paused) return;
             releaseWakeLock();
+            if (maybeFinalizeAtMediaEnd()) return;
             if (!audioElement.ended) showResumeControl();
         });
         audioElement.addEventListener('loadedmetadata', () => {

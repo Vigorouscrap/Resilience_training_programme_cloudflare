@@ -346,6 +346,44 @@ test('managed audio lifecycle in a real browser (no production API calls)', { ti
             await client.evaluate("delete navigator.wakeLock");
         });
 
+        await t.test('near-end playback advances when a mobile browser omits ended', async () => {
+            await client.evaluate('completions = 0; startAudio()');
+            await poll(() => client.evaluate('!audio.paused'));
+            await client.evaluate(
+                "Object.defineProperty(audio, 'duration', { configurable: true, value: 60 });"
+                + "Object.defineProperty(audio, 'currentTime', { configurable: true, value: 59.8 });"
+            );
+            await poll(() => client.evaluate('completions === 1 && !audio.isConnected'));
+            await client.evaluate("audio.dispatchEvent(new Event('ended'))");
+            assert.equal(await client.evaluate('completions'), 1, 'near-end recovery and a late ended event must advance only once');
+            await client.evaluate('completions = 0');
+        });
+
+        await t.test('module 1-2 reveals the next continue action without an ended event', async () => {
+            await client.evaluate([
+                '(async () => {',
+                "const { module12Handlers } = await import('/js/dialogue/modules/module12.js');",
+                "root.innerHTML = '';",
+                "root.dataset.dialogueSessionId = 'module-1-2-mobile-end';",
+                'globalThis.module12 = { ...module12Handlers, step: 8, chatMessages: root,',
+                "module12State: { visitedButtons: new Set(), phase: 'dialogue' } };",
+                'module12.continueBreathingPractice();',
+                "globalThis.audio = root.querySelector('audio');",
+                '})()'
+            ].join(' '));
+            await poll(() => client.evaluate('audio && !audio.paused'));
+            await client.evaluate(
+                "Object.defineProperty(audio, 'duration', { configurable: true, value: 641.52 });"
+                + "Object.defineProperty(audio, 'currentTime', { configurable: true, value: 641.3 });"
+            );
+            await poll(() => client.evaluate(
+                "module12.step === 18 && !!root.querySelector('.continue-wrapper')"
+                + " && root.textContent.includes('刚才练习的这几分钟')"
+            ));
+            assert.equal(await client.evaluate("root.querySelectorAll('.continue-wrapper').length"), 1);
+            await client.evaluate("ui.stopManagedMedia(root); root.innerHTML = ''; root.dataset.dialogueSessionId = '1'");
+        });
+
         await t.test('module 1-5 waits for audio, not an independent 17-second deadline', async () => {
             await client.evaluate(`(async () => {
                 const { module15Handlers } = await import('/js/dialogue/modules/module15.js');
