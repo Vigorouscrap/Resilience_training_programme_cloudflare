@@ -135,17 +135,6 @@ export async function startParticipantSession({ participantCode, participantName
     return session;
 }
 
-export async function refreshParticipantSessionAccess(session = getParticipantSession()) {
-    if (!session?.participantCode || !session?.participantName) return null;
-
-    const response = await postJson('/api/v1/participants/start', {
-        participantCode: session.participantCode,
-        clientSessionId: session.clientSessionId || getOrCreateClientSessionId(),
-        participantName: session.participantName
-    });
-    return response.access || null;
-}
-
 export function updateParticipantSessionAccess(access, metadata = {}) {
     const session = getParticipantSession();
     if (!session) return null;
