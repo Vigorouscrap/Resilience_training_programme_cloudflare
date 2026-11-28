@@ -12,9 +12,10 @@ const longAudioWakeLockPathHints = [
 ];
 const longAudioWakeLockMinDurationSeconds = 45;
 const managedAudioEndCheckIntervalMs = 500;
-const managedAudioEndMinToleranceSeconds = 0.1;
-const managedAudioEndMaxToleranceSeconds = 0.5;
-const managedAudioEndStallGraceMs = 1000;
+const managedAudioEndToleranceRatio = 0.03;
+const managedAudioEndMinToleranceSeconds = 0.5;
+const managedAudioEndMaxToleranceSeconds = 2;
+const managedAudioEndStallGraceMs = 10000;
 
 function recordResearchEvent(event) {
     try {
@@ -59,7 +60,7 @@ function isManagedAudioAtEnd(audioElement) {
 
     const tolerance = Math.min(
         managedAudioEndMaxToleranceSeconds,
-        Math.max(managedAudioEndMinToleranceSeconds, duration * 0.01)
+        Math.max(managedAudioEndMinToleranceSeconds, duration * managedAudioEndToleranceRatio)
     );
     return currentTime >= duration - tolerance;
 }
@@ -641,6 +642,7 @@ export function playManagedAudio(root = document, audioSrc, options = {}) {
         let playbackRequested = false;
         let playbackPending = false;
         let resumeRequired = false;
+        let pausedForBackground = false;
         let playAttempt = 0;
         let endMonitor = null;
         let nearEndObservedAt = null;
@@ -652,18 +654,21 @@ export function playManagedAudio(root = document, audioSrc, options = {}) {
             clearInterval(endMonitor);
             endMonitor = null;
         };
+        const resetNearEndObservation = () => {
+            nearEndObservedAt = null;
+            lastNearEndMediaTime = null;
+        };
         const maybeFinalizeAtMediaEnd = () => {
-            if (!isCurrentAudio() || !playbackRequested || !isManagedAudioAtEnd(audioElement)) {
-                nearEndObservedAt = null;
-                lastNearEndMediaTime = null;
+            if (!isCurrentAudio()
+                || !playbackRequested
+                || document.visibilityState !== 'visible'
+                || pausedForBackground
+                || !isManagedAudioAtEnd(audioElement)) {
+                resetNearEndObservation();
                 return false;
             }
 
             const currentTime = Number(audioElement.currentTime);
-            if (audioElement.paused) {
-                finalize();
-                return true;
-            }
             if (lastNearEndMediaTime === null || Math.abs(currentTime - lastNearEndMediaTime) > 0.02) {
                 lastNearEndMediaTime = currentTime;
                 nearEndObservedAt = Date.now();
@@ -768,6 +773,7 @@ export function playManagedAudio(root = document, audioSrc, options = {}) {
             if (!isCurrentAudio()) return;
             const needsResume = !audioElement.paused || playbackPending || !playbackRequested;
             // Invalidate pending play promises: pause() can reject them with AbortError.
+            pausedForBackground = true;
             playAttempt += 1;
             playbackPending = false;
             audioElement.pause();
@@ -813,6 +819,7 @@ export function playManagedAudio(root = document, audioSrc, options = {}) {
                 pauseForBackground();
                 return;
             }
+            pausedForBackground = false;
             resumeRequired = false;
             resumeButton.remove();
             if (!skipControlHost.childElementCount) skipControlHost.remove();
@@ -878,6 +885,7 @@ export function playManagedAudio(root = document, audioSrc, options = {}) {
             }
         };
         resumeButton.addEventListener('click', () => {
+            pausedForBackground = false;
             resumeRequired = false;
             startPlayback();
         });

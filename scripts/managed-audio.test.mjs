@@ -371,13 +371,43 @@ test('managed audio lifecycle in a real browser (no production API calls)', { ti
             await client.evaluate('completions = 0; startAudio()');
             await poll(() => client.evaluate('!audio.paused'));
             await client.evaluate(
-                "Object.defineProperty(audio, 'duration', { configurable: true, value: 60 });"
-                + "Object.defineProperty(audio, 'currentTime', { configurable: true, value: 59.8 });"
+                "globalThis.nativeNow = Date.now;"
+                + "Object.defineProperty(audio, 'duration', { configurable: true, value: 60 });"
+                + "Object.defineProperty(audio, 'currentTime', { configurable: true, value: 58.5 });"
             );
-            await poll(() => client.evaluate('completions === 1 && !audio.isConnected'));
-            await client.evaluate("audio.dispatchEvent(new Event('ended'))");
-            assert.equal(await client.evaluate('completions'), 1, 'near-end recovery and a late ended event must advance only once');
-            await client.evaluate('completions = 0');
+            try {
+                await delay(1200);
+                assert.equal(await client.evaluate('completions'), 0, 'near-end recovery must wait for the grace period');
+                await client.evaluate(`Date.now = () => nativeNow() + 11000;
+                    Object.defineProperty(audio, 'currentTime', { configurable: true, value: 59 });`);
+                await delay(700);
+                assert.equal(await client.evaluate('completions'), 0, 'continued media progress must restart the grace period');
+                await client.evaluate('Date.now = () => nativeNow() + 22000');
+                await poll(() => client.evaluate('completions === 1 && !audio.isConnected'));
+                await client.evaluate("audio.dispatchEvent(new Event('ended'))");
+                assert.equal(await client.evaluate('completions'), 1, 'near-end recovery and a late ended event must advance only once');
+            } finally {
+                await client.evaluate('Date.now = nativeNow; completions = 0');
+            }
+        });
+
+        await t.test('background pause near the end never triggers the completion fallback', async () => {
+            await client.evaluate(`startAudio();
+                Object.defineProperty(audio, 'duration', { configurable: true, value: 60 });
+                Object.defineProperty(audio, 'currentTime', { configurable: true, value: 58.5 });`);
+            await poll(() => client.evaluate('!audio.paused'));
+            await client.evaluate(`globalThis.nativeNow = Date.now;
+                setVisibility(true);
+                Date.now = () => nativeNow() + 11000;`);
+            try {
+                await delay(1200);
+                assert.equal(await client.evaluate('completions'), 0);
+                await client.evaluate('setVisibility(false)');
+                await delay(700);
+                assert.equal(await client.evaluate('completions'), 0, 'returning to the page must still require an explicit audio resume');
+            } finally {
+                await client.evaluate('Date.now = nativeNow; ui.stopManagedMedia(root)');
+            }
         });
 
         await t.test('module 1-2 reveals the next continue action without an ended event', async () => {
@@ -394,15 +424,21 @@ test('managed audio lifecycle in a real browser (no production API calls)', { ti
             ].join(' '));
             await poll(() => client.evaluate('audio && !audio.paused'));
             await client.evaluate(
-                "Object.defineProperty(audio, 'duration', { configurable: true, value: 641.52 });"
-                + "Object.defineProperty(audio, 'currentTime', { configurable: true, value: 641.3 });"
+                "globalThis.nativeNow = Date.now;"
+                + "Object.defineProperty(audio, 'duration', { configurable: true, value: 641.52 });"
+                + "Object.defineProperty(audio, 'currentTime', { configurable: true, value: 640.1 });"
             );
-            await poll(() => client.evaluate(
-                "module12.step === 18 && !!root.querySelector('.continue-wrapper')"
-                + " && root.textContent.includes('刚才练习的这几分钟')"
-            ));
-            assert.equal(await client.evaluate("root.querySelectorAll('.continue-wrapper').length"), 1);
-            await client.evaluate("ui.stopManagedMedia(root); root.innerHTML = ''; root.dataset.dialogueSessionId = '1'");
+            try {
+                await delay(600);
+                await client.evaluate('Date.now = () => nativeNow() + 11000');
+                await poll(() => client.evaluate(
+                    "module12.step === 18 && !!root.querySelector('.continue-wrapper')"
+                    + " && root.textContent.includes('刚才练习的这几分钟')"
+                ));
+                assert.equal(await client.evaluate("root.querySelectorAll('.continue-wrapper').length"), 1);
+            } finally {
+                await client.evaluate("Date.now = nativeNow; ui.stopManagedMedia(root); root.innerHTML = ''; root.dataset.dialogueSessionId = '1'");
+            }
         });
 
         await t.test('module 1-5 waits for audio, not an independent 17-second deadline', async () => {
