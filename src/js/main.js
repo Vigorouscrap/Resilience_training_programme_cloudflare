@@ -12,6 +12,7 @@ import { skipCurrentWait } from './ui.js';
 import {
     clearParticipantSession,
     getParticipantSession,
+    refreshParticipantSessionAccess,
     startParticipantSession,
     startModuleRun,
     resetModuleRun,
@@ -336,6 +337,21 @@ function initApp() {
     }
 
     renderParticipantSession(participantSession);
+    if (participantSession) {
+        const sessionAtPageLoad = participantSession;
+        void refreshParticipantSessionAccess(sessionAtPageLoad).then((access) => {
+            const currentSession = getParticipantSession();
+            if (!access
+                || currentSession?.participantCode !== sessionAtPageLoad.participantCode
+                || currentSession?.clientSessionId !== sessionAtPageLoad.clientSessionId) {
+                return;
+            }
+            syncParticipantAccess(access, { accessRefreshedAt: new Date().toISOString() });
+            renderParticipantSession(participantSession, { preserveInputs: true });
+        }).catch(() => {
+            // Keep the cached access state when a page-refresh request cannot reach the API.
+        });
+    }
     const testingConfigFromUrl = getTestingConfigFromUrl();
     const testingConfig = updateTestingConfig({
         fastMode: false,

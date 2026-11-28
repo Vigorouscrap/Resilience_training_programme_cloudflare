@@ -92,6 +92,7 @@ class CdpClient {
 test('managed audio lifecycle in a real browser (no production API calls)', { timeout: 120000 }, async (t) => {
     assert.ok(fs.existsSync(browserPath), 'Set EDGE_PATH to a Chromium/Edge executable');
     let mockStaffSession = false;
+    let mockParticipantStartCount = 0;
     const server = http.createServer(async (request, response) => {
         const pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
         const json = (status, value, headers = {}) => {
@@ -101,6 +102,26 @@ test('managed audio lifecycle in a real browser (no production API calls)', { ti
         if (pathname === '/runtime-config.js') {
             response.setHeader('Content-Type', 'text/javascript');
             response.end(`window.__RESILIENCE_RUNTIME__={deploymentId:'mainland',apiBaseUrl:'http://127.0.0.1:${server.address()?.port || 0}'};`);
+            return;
+        }
+        if (pathname === '/api/v1/participants/start' && request.method === 'POST') {
+            mockParticipantStartCount += 1;
+            json(200, {
+                participantId: 'p-refresh-test',
+                participantCode: 'REFRESH_TEST',
+                participantName: 'Refresh Test',
+                sessionId: 'session-refresh-test',
+                persisted: true,
+                role: 'participant',
+                unlockStartAt: new Date().toISOString(),
+                access: {
+                    canAccessAllModules: false,
+                    unlockedDayIndex: 2,
+                    lastCompletedDayIndex: 1,
+                    nextUnlockAt: null,
+                    completedModuleIds: ['1-1']
+                }
+            });
             return;
         }
         if (pathname.startsWith('/api/v1/admin/')) {
@@ -418,6 +439,28 @@ test('managed audio lifecycle in a real browser (no production API calls)', { ti
             await client.evaluate('startAudio(); ui.skipCurrentWait(root); ui.skipCurrentWait(root)');
             await delay(100);
             assert.equal(await client.evaluate('completions === 2 && audio.paused && !audio.isConnected'), true);
+        });
+        await t.test('page refresh fetches current unlock access for a cached participant', async () => {
+            await client.send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
+            await poll(() => client.evaluate("!!document.querySelector('#participantForm')"));
+            await client.evaluate(`localStorage.setItem('__resilience_client_session_id__', 'web_refresh_test');
+                localStorage.setItem('__resilience_participant_session_v1__', JSON.stringify({
+                    participantId: 'p-refresh-test', participantCode: 'REFRESH_TEST',
+                    participantName: 'Refresh Test', clientSessionId: 'web_refresh_test',
+                    sessionId: 'session-refresh-test', persisted: true, role: 'participant',
+                    unlockStartAt: new Date().toISOString(),
+                    access: { canAccessAllModules: false, unlockedDayIndex: 1,
+                        lastCompletedDayIndex: 1, nextUnlockAt: null,
+                        completedModuleIds: ['1-1'] },
+                    metadata: {}, updatedAt: new Date().toISOString()
+                }));`);
+            mockParticipantStartCount = 0;
+            await client.send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
+            await poll(() => client.evaluate("document.querySelector('#participantSessionStatus')?.textContent.includes('已解锁至第 2 天')"));
+            assert.equal(mockParticipantStartCount, 1);
+            await client.evaluate(`document.querySelector('.week-tile[data-week="1"]').click()`);
+            assert.equal(await client.evaluate(`!document.querySelector('.daily-sub[data-day="2"]').classList.contains('is-locked')`), true);
+            await client.evaluate("document.querySelector('#participantResetBtn').click()");
         });
         await t.test('ICP footers render on desktop/mobile and login validation still works', async () => {
             await client.send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/index.html` });
